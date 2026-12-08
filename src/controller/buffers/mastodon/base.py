@@ -157,7 +157,11 @@ class BaseBuffer(base.Buffer):
             log.debug("Number of items retrieved: %d" % (number_of_items,))
             if hasattr(self, "finished_timeline") and self.finished_timeline == False:
                 if "-timeline" in self.name:
-                    self.username = self.session.db[self.name][0]["account"].username
+                    # The account may return no posts, so there is nothing to take the username from.
+                    if len(self.session.db.get(self.name, [])) > 0:
+                        self.username = self.session.db[self.name][0]["account"].username
+                    else:
+                        self.username = self.session.api.account(id=self.kwargs.get("id")).username
                     pub.sendMessage("core.change_buffer_title", name=self.session.get_name(), buffer=self.name, title=_("Timeline for {}").format(self.username))
                 self.finished_timeline = True
             self.put_items_on_list(number_of_items, results)
@@ -388,7 +392,7 @@ class BaseBuffer(base.Buffer):
 
     def get_item(self):
         index = self.buffer.list.get_selected()
-        if index > -1 and self.session.db.get(self.name) != None:
+        if index > -1 and self.session.db.get(self.name) != None and len(self.session.db[self.name]) > index:
             return self.session.db[self.name][index]
 
     def can_share(self, item=None):
@@ -502,6 +506,8 @@ class BaseBuffer(base.Buffer):
 
     def onFocus(self, *args, **kwargs):
         post = self.get_item()
+        if post == None:
+            return
         if self.session.settings["general"]["relative_times"] == True:
             original_date = arrow.get(self.session.db[self.name][self.buffer.list.get_selected()].created_at)
             ts = original_date.humanize(locale=languageHandler.getLanguage())

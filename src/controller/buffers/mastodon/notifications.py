@@ -38,6 +38,8 @@ class NotificationsBuffer(BaseBuffer):
 
     def onFocus(self, *args, **kwargs):
         item = self.get_item()
+        if item == None:
+            return
         if self.session.settings["general"]["relative_times"] == True:
             original_date = arrow.get(self.session.db[self.name][self.buffer.list.get_selected()].created_at)
             ts = original_date.humanize(locale=languageHandler.getLanguage())
