@@ -492,10 +492,11 @@ class Session(base.baseSession):
             for stream in streams:
                 if stream is None:
                     continue
-                try:
-                    stream.close()
-                except Exception:
-                    log.exception("Unable to stop a stream for session {}.".format(self.get_name()))
+                listener = getattr(stream, "listener", None)
+                if listener is not None:
+                    listener.stopped = True
+                # Closing waits until the server sends something, which takes several seconds.
+                call_threaded(stream.close)
             if any(stream is not None for stream in streams):
                 log.debug("Stopped streams for session {}.".format(self.get_name()))
 

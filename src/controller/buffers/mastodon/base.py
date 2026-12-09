@@ -1,4 +1,5 @@
 ﻿# -*- coding: utf-8 -*-
+import functools
 import time
 import wx
 import widgetUtils
@@ -14,7 +15,7 @@ from audio_services import youtube_utils
 from controller.buffers.base import base
 from controller.mastodon import messages
 from sessions.mastodon import compose, utils, templates
-from mysc.thread_utils import call_threaded
+from mysc.thread_utils import call_threaded, call_in_main_thread
 from pubsub import pub
 from extra import ocr
 from wxUI import buffers, commonMessageDialogs
@@ -24,6 +25,16 @@ from wxUI.dialogs.mastodon.postDialogs import attachedPoll
 from wxUI.dialogs import urlList
 
 log = logging.getLogger("controller.buffers.mastodon.base")
+
+def requires_item(func):
+    """Report that there is nothing selected instead of running an action without an item."""
+    @functools.wraps(func)
+    def wrapper(self, *args, **kwargs):
+        if kwargs.get("item") is None and self.get_item() is None:
+            output.speak(_("No item selected."), True)
+            return
+        return func(self, *args, **kwargs)
+    return wrapper
 
 class BaseBuffer(base.Buffer):
     def __init__(self, parent, function, name, sessionObject, account, sound=None, compose_func="compose_post", *args, **kwargs):
@@ -49,21 +60,35 @@ class BaseBuffer(base.Buffer):
             return
         if session_name != self.session.get_name():
             return
-        items_to_remove = []
-        for index, item in enumerate(self.session.db[self.name]):
-            c_id = None
-            if hasattr(item, "conversation_id"):
-                 c_id = item.conversation_id
-            elif isinstance(item, dict):
-                 c_id = item.get("conversation_id")
-            
-            if c_id == conversation_id:
-                items_to_remove.append(index)
-        
-        items_to_remove.sort(reverse=True)
-        for index in items_to_remove:
-            self.session.db[self.name].pop(index)
-            self.buffer.list.remove_item(index)
+        muted = [item.id for item in self.session.db.get(self.name, []) if getattr(item, "conversation_id", None) == conversation_id or (isinstance(item, dict) and item.get("conversation_id") == conversation_id)]
+        for item_id in muted:
+            self.remove_item_by_id(item_id)
+
+    def remove_item_by_id(self, item_id):
+        """Remove an item from both the buffer data and the list. Positions may change at any time, so we search by ID."""
+        items = self.session.db.get(self.name, [])
+        for index, item in enumerate(items):
+            if item.id == item_id:
+                items.pop(index)
+                # Needed when the database is read from disk, as it returns copies.
+                self.session.db[self.name] = items
+                self.buffer.list.remove_item(index)
+                return True
+        return False
+
+    def is_destroyed(self):
+        """The buffer may be closed while another thread is still loading its items."""
+        # A wx window evaluates to False once it has been deleted.
+        return not self.buffer
+
+    def add_items(self, items):
+        """Add received items to the buffer data and the list."""
+        if self.is_destroyed():
+            return 0
+        number_of_items = self.session.order_buffer(self.name, items)
+        log.debug("Number of items retrieved: %d" % (number_of_items,))
+        self.put_items_on_list(number_of_items)
+        return number_of_items
 
     def create_buffer(self, parent, name):
         self.buffer = buffers.mastodon.basePanel(parent, name)
@@ -97,6 +122,8 @@ class BaseBuffer(base.Buffer):
             post.message.destroy()
 
     def get_formatted_message(self):
+        if self.get_item() is None:
+            return
         safe = True
         if self.session.settings["general"]["read_preferences_from_instance"]:
             safe = self.session.expand_spoilers == False
@@ -145,16 +172,24 @@ class BaseBuffer(base.Buffer):
             except Exception as e:
                 log.exception("Error %s" % (str(e)))
                 return
-            if self.session.settings["general"]["reverse_timelines"]:
-                if pinned_posts != None and len(pinned_posts) > 0:
+            def add_received_items():
+                if self.is_destroyed():
+                    return 0
+                previous_ids = {item.id for item in self.session.db.get(self.name, [])}
+                reverse = self.session.settings["general"]["reverse_timelines"]
+                amount_of_pinned_posts = 0
+                if reverse and pinned_posts:
                     amount_of_pinned_posts = self.session.order_buffer(self.name, pinned_posts)
-            number_of_items = self.session.order_buffer(self.name, results)
-            if self.session.settings["general"]["reverse_timelines"] == False:
-                if pinned_posts != None and len(pinned_posts) > 0:
+                number_of_items = self.session.order_buffer(self.name, results)
+                if not reverse and pinned_posts:
                     amount_of_pinned_posts = self.session.order_buffer(self.name, pinned_posts)
-            if pinned_posts != None and len(pinned_posts) > 0:
                 number_of_items = amount_of_pinned_posts+number_of_items
-            log.debug("Number of items retrieved: %d" % (number_of_items,))
+                log.debug("Number of items retrieved: %d" % (number_of_items,))
+                self.put_items_on_list(number_of_items, previous_ids)
+                return number_of_items
+            number_of_items = call_in_main_thread(add_received_items)
+            if self.is_destroyed():
+                return 0
             if hasattr(self, "finished_timeline") and self.finished_timeline == False:
                 if "-timeline" in self.name:
                     # The account may return no posts, so there is nothing to take the username from.
@@ -164,7 +199,6 @@ class BaseBuffer(base.Buffer):
                         self.username = self.session.api.account(id=self.kwargs.get("id")).username
                     pub.sendMessage("core.change_buffer_title", name=self.session.get_name(), buffer=self.name, title=_("Timeline for {}").format(self.username))
                 self.finished_timeline = True
-            self.put_items_on_list(number_of_items, results)
             if number_of_items > 0 and  self.name != "sent_posts" and self.name != "sent_direct_messages" and self.sound != None and self.session.settings["sound"]["session_mute"] == False and self.name not in self.session.settings["other_buffers"]["muted_buffers"] and play_sound == True:
                 self.session.sound.play(self.sound)
             # Autoread settings
@@ -188,7 +222,7 @@ class BaseBuffer(base.Buffer):
 
     def get_more_items(self):
         elements = []
-        if len(self.session.db[self.name]) == 0:
+        if len(self.session.db.get(self.name, [])) == 0:
             return
         # We use the minimum ID in the buffer to correctly request the next page of older items.
         # This prevents old pinned posts from causing us to skip chronological posts.
@@ -251,7 +285,7 @@ class BaseBuffer(base.Buffer):
             output.speak(_(u"This buffer is not a timeline; it can't be deleted."), True)
             return False
 
-    def put_items_on_list(self, number_of_items, new_items=None):
+    def put_items_on_list(self, number_of_items, previous_ids=None):
         list_to_use = self.session.db[self.name]
         if number_of_items == 0 and self.session.settings["general"]["persist_size"] == 0: return
         log.debug("The list contains %d items " % (self.buffer.list.get_count(),))
@@ -265,9 +299,11 @@ class BaseBuffer(base.Buffer):
                 self.buffer.list.insert_item(False, *post)
             self.buffer.set_position(self.session.settings["general"]["reverse_timelines"])
         elif self.buffer.list.get_count() > 0 and number_of_items > 0:
-            if new_items:
-                for item in new_items:
-                    self.add_new_item(item)
+            if previous_ids is not None:
+                # Only items which were really added to the data, in the order they have there.
+                for item in list_to_use:
+                    if item.id not in previous_ids:
+                        self.add_new_item(item)
             elif self.session.settings["general"]["reverse_timelines"] == False:
                 items = list_to_use[len(list_to_use)-number_of_items:]
                 for i in items:
@@ -282,22 +318,21 @@ class BaseBuffer(base.Buffer):
         log.debug("Now the list contains %d items " % (self.buffer.list.get_count(),))
 
     def add_new_item(self, item):
+        if self.is_destroyed():
+            return
+        items = self.session.db.get(self.name, [])
+        index = next((position for position, current in enumerate(items) if current.id == item.id), None)
+        # Items discarded when ordering the buffer (filtered, for example) must not reach the list.
+        if index is None:
+            return
+        # The list was never loaded: load everything, not only the new item.
+        if self.buffer.list.get_count() == 0 and len(items) > 1:
+            return self.put_items_on_list(len(items))
         safe = True
         if self.session.settings["general"]["read_preferences_from_instance"]:
             safe = self.session.expand_spoilers == False
         post = self.compose_function(item, self.session.db, self.session.settings, self.session.settings["general"]["relative_times"], self.session.settings["general"]["show_screen_names"], safe=safe)
-        
-        try:
-            # We trust the DB to have the correct order (handled by order_buffer)
-            index = self.session.db[self.name].index(item)
-            self.buffer.list.insert_item(index, *post)
-        except ValueError:
-            # Fallback if somehow item isn't in DB yet (race condition?), default to simple append/prepend based on settings
-            if self.session.settings["general"]["reverse_timelines"] == False:
-                self.buffer.list.insert_item(False, *post)
-            else:
-                self.buffer.list.insert_item(True, *post)
-
+        self.buffer.list.insert_item(index, *post)
         if self.name in self.session.settings["other_buffers"]["autoread_buffers"] and self.name not in self.session.settings["other_buffers"]["muted_buffers"] and self.session.settings["sound"]["session_mute"] == False:
             output.speak(" ".join(post[:2]), speech=self.session.settings["reporting"]["speech_reporting"], braille=self.session.settings["reporting"]["braille_reporting"])
 
@@ -398,10 +433,13 @@ class BaseBuffer(base.Buffer):
     def can_share(self, item=None):
         if item == None:
             item = self.get_item()
+        if item is None:
+            return False
         if item.visibility == "direct":
             return False
         return True
 
+    @requires_item
     def reply(self, event=None, item=None, *args, **kwargs):
         if item == None:
             item = self.get_item()
@@ -442,6 +480,7 @@ class BaseBuffer(base.Buffer):
         if hasattr(post.message, "destroy"):
             post.message.destroy()
 
+    @requires_item
     def send_message(self, event=None, item=None, *args, **kwargs):
         if item == None:
             item = self.get_item()
@@ -469,6 +508,7 @@ class BaseBuffer(base.Buffer):
         if hasattr(post.message, "destroy"):
             post.message.destroy()
 
+    @requires_item
     def share_item(self, event=None, item=None, *args, **kwargs):
         if item == None:
             item = self.get_item()
@@ -484,6 +524,7 @@ class BaseBuffer(base.Buffer):
         else:
             self._direct_boost(id)
 
+    @requires_item
     def quote(self, event=None, item=None, *args, **kwargs):
         if item == None:
             item = self.get_item()
@@ -527,6 +568,9 @@ class BaseBuffer(base.Buffer):
             return sound.URLPlayer.stop_audio()
         if item == None:
             item = self.get_item()
+        if item is None:
+            output.speak(_("No item selected."), True)
+            return
         urls = utils.get_media_urls(item)
         if len(urls) == 1:
             url=urls[0]
@@ -542,6 +586,7 @@ class BaseBuffer(base.Buffer):
 #   except:
 #    log.error("Exception while executing audio method.")
 
+    @requires_item
     def url(self, announce=True, item=None, *args, **kwargs):
         if item == None:
             item = self.get_item()
@@ -568,24 +613,25 @@ class BaseBuffer(base.Buffer):
             self.session.db[self.name] = []
             self.buffer.list.clear()
 
+    @requires_item
     def destroy_status(self, *args, **kwargs):
-        index = self.buffer.list.get_selected()
-        item = self.session.db[self.name][index]
+        item = self.get_item()
         if item.account.id != self.session.db["user_id"] or item.reblog != None:
             output.speak(_("You can delete only your own posts."))
             return
         answer = mastodon_dialogs.delete_post_dialog()
         if answer == True:
-            items = self.session.db[self.name]
             try:
                 self.session.api.status_delete(id=item.id)
-                items.pop(index)
-                self.buffer.list.remove_item(index)
+                self.remove_item_by_id(item.id)
+            except MastodonNotFoundError:
+                # Already deleted elsewhere, so it only has to leave the buffer.
+                self.remove_item_by_id(item.id)
             except Exception as e:
                 self.session.sound.play("error.ogg")
                 log.exception("")
-            self.session.db[self.name] = items
 
+    @requires_item
     def edit_status(self, event=None, item=None, *args, **kwargs):
         if item == None:
             item = self.get_item()
@@ -629,6 +675,7 @@ class BaseBuffer(base.Buffer):
         if hasattr(post.message, "destroy"):
             post.message.destroy()
 
+    @requires_item
     def pin_status(self, event=None, item=None, *args, **kwargs):
         if item == None:
             item = self.get_item()
@@ -655,10 +702,13 @@ class BaseBuffer(base.Buffer):
     def get_item_url(self, item=None):
         if item == None:
             item = self.get_item()
+        if item is None:
+            return
         if item.reblog != None:
             return item.reblog.url
         return item.url
 
+    @requires_item
     def open_in_browser(self, event=None, item=None, *args, **kwargs):
         if item == None:
             item = self.get_item()
@@ -666,6 +716,7 @@ class BaseBuffer(base.Buffer):
         output.speak(_("Opening item in web browser..."))
         webbrowser.open(url)
 
+    @requires_item
     def add_to_favorites(self, item=None):
         if item == None:
             item = self.get_item()
@@ -673,6 +724,7 @@ class BaseBuffer(base.Buffer):
             item = item.reblog
         call_threaded(self.session.api_call, call_name="status_favourite", preexec_message=_("Adding to favorites..."), _sound="favourite.ogg", id=item.id)
 
+    @requires_item
     def remove_from_favorites(self, item=None):
         if item == None:
             item = self.get_item()
@@ -680,6 +732,7 @@ class BaseBuffer(base.Buffer):
             item = item.reblog
         call_threaded(self.session.api_call, call_name="status_unfavourite", preexec_message=_("Removing from favorites..."), _sound="favourite.ogg", id=item.id)
 
+    @requires_item
     def toggle_favorite(self, event=None, item=None, *args, **kwargs):
         if item == None:
             item = self.get_item()
@@ -695,6 +748,7 @@ class BaseBuffer(base.Buffer):
         else:
             call_threaded(self.session.api_call, call_name="status_unfavourite", preexec_message=_("Removing from favorites..."), _sound="favourite.ogg", id=item.id)
 
+    @requires_item
     def toggle_bookmark(self, event=None, item=None, *args, **kwargs):
         if item == None:
             item = self.get_item()
@@ -710,6 +764,7 @@ class BaseBuffer(base.Buffer):
         else:
             call_threaded(self.session.api_call, call_name="status_unbookmark", preexec_message=_("Removing from bookmarks..."), _sound="favourite.ogg", id=item.id)
 
+    @requires_item
     def mute_conversation(self, event=None, item=None, *args, **kwargs):
         if item == None:
             item = self.get_item()
@@ -726,6 +781,7 @@ class BaseBuffer(base.Buffer):
         else:
             call_threaded(self.session.api_call, call_name="status_unmute", preexec_message=_("Unmuting conversation..."), _sound="favourite.ogg", id=item.id)
 
+    @requires_item
     def view_item(self, item=None):
         if item == None:
             item = self.get_item()
@@ -737,6 +793,7 @@ class BaseBuffer(base.Buffer):
             return
         msg = messages.viewPost(self.session, item, offset_hours=self.session.db["utc_offset"], item_url=self.get_item_url(item=item))
 
+    @requires_item
     def ocr_image(self):
         post = self.get_item()
         media_list = []
@@ -776,6 +833,7 @@ class BaseBuffer(base.Buffer):
         response = viewer.message.ShowModal()
         viewer.message.Destroy()
 
+    @requires_item
     def vote(self, item=None):
         if item == None:
             post = self.get_item()

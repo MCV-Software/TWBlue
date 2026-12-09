@@ -1,16 +1,16 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
-import builtins
-
 import pytest
 
-# Modules below translate strings at import time.
-if not hasattr(builtins, "_"):
-    builtins._ = lambda text: text
-
+from controller.buffers.mastodon.announcements import AnnouncementsBuffer
 from controller.buffers.mastodon.base import BaseBuffer
+from controller.buffers.mastodon.community import CommunityBuffer
+from controller.buffers.mastodon.conversations import ConversationBuffer, ConversationListBuffer
+from controller.buffers.mastodon.mentions import MentionsBuffer
 from controller.buffers.mastodon.notifications import NotificationsBuffer
+from controller.buffers.mastodon.search import SearchBuffer
+from controller.buffers.mastodon.users import UserBuffer
 from controller.mastodon.handler import Handler
 
 
@@ -56,6 +56,7 @@ def test_timeline_without_posts_takes_username_from_account():
     buffer.execution_time = 0
     buffer.finished_timeline = False
     buffer.sound = None
+    buffer.buffer = Mock()
     buffer.session = Mock()
     buffer.session.db = {"12-timeline": []}
     buffer.session.settings = {"general": {"max_posts_per_call": 40, "reverse_timelines": False},
@@ -67,3 +68,25 @@ def test_timeline_without_posts_takes_username_from_account():
     assert buffer.start_stream(mandatory=True) == 0
     assert buffer.username == "someone"
     buffer.session.api.account.assert_called_once_with(id=12)
+
+
+ACTIONS = ["reply", "send_message", "share_item", "quote", "audio", "url", "destroy_status", "edit_status",
+           "pin_status", "open_in_browser", "add_to_favorites", "remove_from_favorites", "toggle_favorite",
+           "toggle_bookmark", "mute_conversation", "view_item", "ocr_image", "vote", "get_item_url",
+           "get_message", "get_formatted_message", "can_share", "onFocus", "show_menu", "get_more_items"]
+
+BUFFERS = [BaseBuffer, NotificationsBuffer, MentionsBuffer, UserBuffer, ConversationListBuffer,
+           ConversationBuffer, CommunityBuffer, SearchBuffer, AnnouncementsBuffer]
+
+
+@pytest.mark.parametrize("buffer_class", BUFFERS)
+@pytest.mark.parametrize("action", ACTIONS)
+def test_no_action_fails_without_item(buffer_class, action, monkeypatch):
+    monkeypatch.setattr("output.speak", Mock())
+    monkeypatch.setattr("sound.URLPlayer", Mock(**{"player.is_playing.return_value": False}), raising=False)
+    monkeypatch.setattr("config.app", {"app-settings": {"read_long_posts_in_gui": False}})
+    buffer = make_buffer(buffer_class, -1, [])
+    buffer.buffer.list.get_count.return_value = 0
+    buffer.session.db["pagination_info"] = {}
+    # The context menu receives the wx event which opened it.
+    getattr(buffer, action)(*([None] if action == "show_menu" else []))

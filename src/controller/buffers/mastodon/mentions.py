@@ -5,6 +5,7 @@ import output
 from controller.buffers.mastodon.base import BaseBuffer
 from sessions.mastodon import utils
 
+from mysc.thread_utils import call_in_main_thread
 log = logging.getLogger("controller.buffers.mastodon.mentions")
 
 class MentionsBuffer(BaseBuffer):
@@ -30,9 +31,7 @@ class MentionsBuffer(BaseBuffer):
                 return
             # Attempt to remove items with no statuses attached to them as it might happen when blocked accounts have notifications.
             items = [item for item in items if item.status != None]
-            number_of_items = self.session.order_buffer(self.name, items)
-            log.debug("Number of items retrieved: %d" % (number_of_items,))
-            self.put_items_on_list(number_of_items)
+            number_of_items = call_in_main_thread(self.add_items, items)
             if number_of_items > 0 and  self.name != "sent_posts" and self.name != "sent_direct_messages" and self.sound != None and self.session.settings["sound"]["session_mute"] == False and self.name not in self.session.settings["other_buffers"]["muted_buffers"] and play_sound == True:
                 self.session.sound.play(self.sound)
             # Autoread settings
@@ -121,6 +120,11 @@ class MentionsBuffer(BaseBuffer):
         log.debug("Now the list contains %d items " % (self.buffer.list.get_count(),))
 
     def add_new_item(self, item):
+        if self.is_destroyed():
+            return
+        items = self.session.db.get(self.name, [])
+        if self.buffer.list.get_count() == 0 and len(items) > 1:
+            return self.put_items_on_list(len(items))
         safe = True
         if self.session.settings["general"]["read_preferences_from_instance"]:
             safe = self.session.expand_spoilers == False

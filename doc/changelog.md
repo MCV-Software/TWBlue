@@ -27,7 +27,10 @@ This release adds Bluesky support and improves profile dialogs, keyboard navigat
     * Fixed HTML entity decoding when editing posts. ([#893](https://github.com/mcv-software/twblue/issues/893))
     * Fixed duplicated recipient mentions in direct messages. ([#1024](https://github.com/MCV-Software/TWBlue/pull/1024))
     * Fixed duplicate streaming connections and improved their cleanup when reconnecting or closing a session.
-    * Fixed errors when moving through or reading a buffer whose selected position no longer has an item, when opening a user timeline with nothing selected, and when opening the timeline of an account that returns no posts.
+    * Fixed buffer lists getting out of step with their contents, which caused errors when moving through them or could make an action apply to a different post.
+    * Fixed errors when using an action with no item selected, and when opening the timeline of an account that returns no posts.
+    * Fixed errors when closing a buffer while it was being updated, and when deleting a post which had already been deleted elsewhere.
+    * Fixed TWBlue taking several seconds to close while Mastodon streaming connections were stopping.
 * Bluesky:
     * Added support for adding and managing Bluesky accounts using a handle and an App Password, alongside existing Mastodon and GoToSocial accounts. ([#912](https://github.com/MCV-Software/TWBlue/pull/912))
     * Added Home (accounts you follow), Discover, Mentions, Notifications, Sent, Likes, Followers, Following, and Blocked Users buffers, as well as user timelines and searches.
