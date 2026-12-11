@@ -5,12 +5,13 @@ import wx
 import widgetUtils
 import output
 from pubsub import pub
-from mysc.thread_utils import call_threaded
+from mysc.thread_utils import call_threaded, call_in_main_thread
 from controller.buffers.mastodon.base import BaseBuffer
 from controller.mastodon import messages
 from sessions.mastodon import templates, utils
 from wxUI import buffers, commonMessageDialogs
 
+from controller.buffers.mastodon.base import requires_item
 log = logging.getLogger("controller.buffers.mastodon.conversations")
 
 class UserBuffer(BaseBuffer):
@@ -46,6 +47,7 @@ class UserBuffer(BaseBuffer):
     def reply(self, *args, **kwargs):
         return self.send_message()
 
+    @requires_item
     def send_message(self, *args, **kwargs):
         item = self.get_item()
         title = _("New conversation with {}").format(item.username)
@@ -84,8 +86,7 @@ class UserBuffer(BaseBuffer):
             except Exception as e:
                 log.exception("Error %s" % (str(e)))
                 return
-            number_of_items = self.session.order_buffer(self.name, results)
-            log.debug("Number of items retrieved: %d" % (number_of_items,))
+            number_of_items = call_in_main_thread(self.add_items, results)
             if hasattr(self, "finished_timeline") and self.finished_timeline == False:
                 if "-followers" in self.name or "-following" in self.name:
                     self.username = self.session.api.account(id=self.kwargs.get("id")).username
@@ -95,7 +96,6 @@ class UserBuffer(BaseBuffer):
                         title=_("Following for {}").format(self.username)
                     pub.sendMessage("core.change_buffer_title", name=self.session.get_name(), buffer=self.name, title=title)
                 self.finished_timeline = True
-            self.put_items_on_list(number_of_items)
             if number_of_items > 0 and  self.name != "sent_posts" and self.name != "sent_direct_messages" and self.sound != None and self.session.settings["sound"]["session_mute"] == False and self.name not in self.session.settings["other_buffers"]["muted_buffers"] and play_sound == True:
                 self.session.sound.play(self.sound)
             # Autoread settings
@@ -138,8 +138,11 @@ class UserBuffer(BaseBuffer):
             self.buffer.list.select_item(selection)
         output.speak(_(u"%s items retrieved") % (str(len(elements))), True)
 
-    def get_item_url(self):
-        item = self.get_item()
+    def get_item_url(self, item=None):
+        if item is None:
+            item = self.get_item()
+        if item is None:
+            return
         return item.url
 
     def user_details(self):
@@ -155,6 +158,7 @@ class UserBuffer(BaseBuffer):
     def toggle_favorite(self):
         pass
 
+    @requires_item
     def view_item(self):
         item = self.get_item()
         print(item)

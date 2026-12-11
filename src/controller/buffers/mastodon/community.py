@@ -8,6 +8,7 @@ from wxUI import commonMessageDialogs
 from sessions.mastodon import utils
 from . import base
 
+from mysc.thread_utils import call_in_main_thread
 log = logging.getLogger("controller.buffers.mastodon.community")
 
 class CommunityBuffer(base.BaseBuffer):
@@ -40,9 +41,7 @@ class CommunityBuffer(base.BaseBuffer):
             except Exception as e:
                 log.exception("Error %s" % (str(e)))
                 return
-            number_of_items = self.session.order_buffer(self.name, results)
-            log.debug("Number of items retrieved: %d" % (number_of_items,))
-            self.put_items_on_list(number_of_items)
+            number_of_items = call_in_main_thread(self.add_items, results)
             if number_of_items > 0 and self.sound != None and self.session.settings["sound"]["session_mute"] == False and self.name not in self.session.settings["other_buffers"]["muted_buffers"] and play_sound == True:
                 self.session.sound.play(self.sound)
             # Autoread settings
@@ -108,10 +107,16 @@ class CommunityBuffer(base.BaseBuffer):
 
     def get_item_from_instance(self, *args, **kwargs):
         item = self.get_item()
+        if item is None:
+            output.speak(_("No item selected."), True)
+            return None
         try:
             results = self.session.api.search(q=item.url, resolve=True, result_type="statuses")
         except Exception as e:
             log.exception("Error when searching for remote post.")
+            return None
+        if len(results["statuses"]) == 0:
+            output.speak(_("No status found with that ID"))
             return None
         item = results["statuses"][0]
         return item
@@ -134,7 +139,7 @@ class CommunityBuffer(base.BaseBuffer):
     def add_to_favorites(self, *args, **kwargs):
         item = self.get_item_from_instance()
         if item != None:
-            super(CommunityBuffer, self).add_to_favorite(item=item)
+            super(CommunityBuffer, self).add_to_favorites(item=item)
 
     def remove_from_favorites(self, *args, **kwargs):
         item = self.get_item_from_instance()

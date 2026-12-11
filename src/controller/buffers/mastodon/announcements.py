@@ -12,8 +12,9 @@ from controller.buffers.mastodon.base import BaseBuffer
 from sessions.mastodon import compose, templates
 from wxUI import buffers
 from wxUI.dialogs.mastodon import menus
-from mysc.thread_utils import call_threaded
+from mysc.thread_utils import call_threaded, call_in_main_thread
 
+from controller.buffers.mastodon.base import requires_item
 log = logging.getLogger("controller.buffers.mastodon.announcements")
 
 class AnnouncementsBuffer(BaseBuffer):
@@ -37,10 +38,9 @@ class AnnouncementsBuffer(BaseBuffer):
         widgetUtils.connect_event(self.buffer.list.list, wx.EVT_LIST_ITEM_RIGHT_CLICK, self.show_menu)
         widgetUtils.connect_event(self.buffer.list.list, wx.EVT_LIST_KEY_DOWN, self.show_menu_by_key)
 
+    @requires_item
     def dismiss_announcement(self, event=None, item=None, *args, **kwargs):
-        index = self.buffer.list.get_selected()
-        if index == -1: return
-        item = self.session.db[self.name][index]
+        item = self.get_item()
         
         # Optimistic UI update or wait for API? Let's wait for API to be safe, but run threaded.
         # We need a custom call because 'announcements_dismiss' returns None on success usually.
@@ -48,17 +48,15 @@ class AnnouncementsBuffer(BaseBuffer):
             try:
                 self.session.api_call(call_name="announcements_dismiss", id=str(item.id))
                 # If success, update UI in main thread
-                wx.CallAfter(self._on_dismiss_success, index)
+                wx.CallAfter(self._on_dismiss_success, item.id)
             except Exception as e:
                 log.exception("Error dismissing announcement")
                 self.session.sound.play("error.ogg")
 
         call_threaded(_do_dismiss)
 
-    def _on_dismiss_success(self, index):
-        if index < len(self.session.db[self.name]):
-            self.session.db[self.name].pop(index)
-            self.buffer.list.remove_item(index)
+    def _on_dismiss_success(self, item_id):
+        if self.remove_item_by_id(item_id):
             output.speak(_("Announcement dismissed."))
 
         def show_menu(self, ev, pos=0, *args, **kwargs):
@@ -153,10 +151,7 @@ class AnnouncementsBuffer(BaseBuffer):
                 return 0
             
             # order_buffer handles duplication filtering by ID internally
-            number_of_items = self.session.order_buffer(self.name, results)
-            log.debug("Number of new announcements retrieved: %d" % (number_of_items,))
-            
-            self.put_items_on_list(number_of_items)
+            number_of_items = call_in_main_thread(self.add_items, results)
             
             if number_of_items > 0 and play_sound == True and self.sound != None and self.session.settings["sound"]["session_mute"] == False:
                 self.session.sound.play(self.sound)
