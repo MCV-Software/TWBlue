@@ -1508,7 +1508,10 @@ class Controller(object):
         os.chdir("../../")
 
     def copy_to_clipboard(self, *args, **kwargs):
-        output.copy(self.get_current_buffer().get_message())
+        message = self.get_current_buffer().get_message()
+        if message == None:
+            return
+        output.copy(message)
         output.speak(_(u"Copied"))
 
     def repeat_item(self, *args, **kwargs):
@@ -1520,7 +1523,8 @@ class Controller(object):
 
     def update_buffers(self):
         for i in self.buffers[:]:
-            if i.session != None and i.session.is_logged == True:
+            # This loop takes a while, and buffers can be closed in the meantime.
+            if i in self.buffers and i.session != None and i.session.is_logged == True:
                 try:
                     i.start_stream(mandatory=True)
                 except Exception as err:
@@ -1674,7 +1678,7 @@ class Controller(object):
         for buff in _buffers:
             buffer = self.search_buffer(buff, session_name)
             if buffer == None or buffer.session.get_name() != session_name:
-                return
+                continue
             buffer.add_new_item(item)
             if buff == "home_timeline": sound_to_play = "tweet_received.ogg"
             elif buff == "mentions": sound_to_play = "mention_received.ogg"
@@ -1692,7 +1696,7 @@ class Controller(object):
         for buff in _buffers.keys():
             buffer = self.search_buffer(buff, session_name)
             if buffer == None or buffer.session.get_name() != session_name:
-                return
+                continue
             buffer.update_item(item, _buffers[buff])
 
     # Normally, we'd define this function on mastodon's session, but we need to access conversationListBuffer and here is the best place to do so.

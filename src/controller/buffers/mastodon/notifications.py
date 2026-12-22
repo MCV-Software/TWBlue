@@ -1,6 +1,7 @@
 ﻿# -*- coding: utf-8 -*-
 import time
 import logging
+from mastodon import MastodonNotFoundError
 import arrow
 import widgetUtils
 import wx
@@ -16,6 +17,7 @@ from wxUI.dialogs.mastodon import dialogs as mastodon_dialogs
 from wxUI.dialogs.mastodon import menus
 from mysc.thread_utils import call_threaded
 
+from controller.buffers.mastodon.base import requires_item
 log = logging.getLogger("controller.buffers.mastodon.notifications")
 
 class NotificationsBuffer(BaseBuffer):
@@ -38,6 +40,8 @@ class NotificationsBuffer(BaseBuffer):
 
     def onFocus(self, *args, **kwargs):
         item = self.get_item()
+        if item == None:
+            return
         if self.session.settings["general"]["relative_times"] == True:
             original_date = arrow.get(self.session.db[self.name][self.buffer.list.get_selected()].created_at)
             ts = original_date.humanize(locale=languageHandler.getLanguage())
@@ -60,36 +64,43 @@ class NotificationsBuffer(BaseBuffer):
             return super(NotificationsBuffer, self).can_share(item=item.status)
         return False
 
+    @requires_item
     def add_to_favorites(self):
         if self.is_post():
             item = self.get_item()
             super(NotificationsBuffer, self).add_to_favorites(item=item.status)
 
+    @requires_item
     def remove_from_favorites(self):
         if self.is_post():
             item = self.get_item()
             super(NotificationsBuffer, self).remove_from_favorites(item=item.status)
 
+    @requires_item
     def toggle_favorite(self, *args, **kwargs):
         if self.is_post():
             item = self.get_item()
             super(NotificationsBuffer, self).toggle_favorite(item=item.status)
 
+    @requires_item
     def toggle_bookmark(self, *args, **kwargs):
         if self.is_post():
             item = self.get_item()
             super(NotificationsBuffer, self).toggle_bookmark(item=item.status)
 
+    @requires_item
     def reply(self, *args, **kwargs):
         if self.is_post():
             item = self.get_item()
             super(NotificationsBuffer, self).reply(item=item.status)
 
+    @requires_item
     def share_item(self, *args, **kwargs):
         if self.is_post():
             item = self.get_item()
             super(NotificationsBuffer, self).share_item(item=item.status)
 
+    @requires_item
     def url(self, *args, **kwargs):
         if self.is_post():
             item = self.get_item()
@@ -100,6 +111,7 @@ class NotificationsBuffer(BaseBuffer):
             item = self.get_item()
             super(NotificationsBuffer, self).audio(item=item.status)
 
+    @requires_item
     def view_item(self, *args, **kwargs):
         if self.is_post():
             item = self.get_item()
@@ -107,11 +119,13 @@ class NotificationsBuffer(BaseBuffer):
         else:
             pub.sendMessage("execute-action", action="user_details")
 
+    @requires_item
     def open_in_browser(self, *args, **kwargs):
         if self.is_post():
             item = self.get_item()
             super(NotificationsBuffer, self).open_in_browser(item=item.status)
 
+    @requires_item
     def send_message(self, *args, **kwargs):
         if self.is_post():
             item = self.get_item()
@@ -133,31 +147,32 @@ class NotificationsBuffer(BaseBuffer):
     def is_post(self):
         post_types = ["status", "mention", "reblog", "favourite", "update", "poll"]
         item = self.get_item()
-        if item.type in post_types:
+        if item is not None and item.type in post_types:
             return True
         return False
 
+    @requires_item
     def destroy_status(self, *args, **kwargs):
-        index = self.buffer.list.get_selected()
-        item = self.session.db[self.name][index]
+        item = self.get_item()
         answer = mastodon_dialogs.delete_notification_dialog()
         if answer == False:
             return
-        items = self.session.db[self.name]
         try:
             self.session.api.notifications_dismiss(id=item.id)
-            items.pop(index)
-            self.buffer.list.remove_item(index)
+            self.remove_item_by_id(item.id)
             output.speak(_("Notification dismissed."))
+        except MastodonNotFoundError:
+            self.remove_item_by_id(item.id)
         except Exception as e:
             self.session.sound.play("error.ogg")
             log.exception("")
-        self.session.db[self.name] = items
 
     def show_menu(self, ev, pos=0, *args, **kwargs):
         if self.buffer.list.get_count() == 0:
             return
         notification = self.get_item()
+        if notification is None:
+            return
         menu = menus.notification(notification.type)
         if self.is_post():
             widgetUtils.connect_event(menu, widgetUtils.MENU, self.reply, menuitem=menu.reply)

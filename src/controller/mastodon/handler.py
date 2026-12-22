@@ -142,6 +142,8 @@ class Handler(object):
             post = buffer.get_item_from_instance()
         else:
             post = buffer.get_item()
+        if post == None:
+            return
         if post.reblog != None:
             post = post.reblog
         conversations_position =controller.view.search("direct_messages", buffer.session.get_name())
@@ -155,6 +157,8 @@ class Handler(object):
             item = buffer.get_item_from_instance()
         else:
             item = buffer.get_item()
+        if item == None:
+            return
         if buffer.type == "user":
             users = [item.acct]
         elif buffer.type == "baseBuffer":
@@ -210,6 +214,8 @@ class Handler(object):
             item = buffer.get_item_from_instance()
         else:
             item = buffer.get_item()
+        if item == None:
+            return
         if buffer.type == "user":
             users = [item.acct]
         elif buffer.type == "baseBuffer":
@@ -290,6 +296,8 @@ class Handler(object):
         if not hasattr(buffer, "get_item"):
             return
         item = buffer.get_item()
+        if item == None:
+            return
         if buffer.type == "user":
             users = [item.acct]
         elif buffer.type == "baseBuffer":

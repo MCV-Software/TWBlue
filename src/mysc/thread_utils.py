@@ -5,6 +5,27 @@ import threading
 import wx
 from pubsub import pub
 
+def call_in_main_thread(func, *args, **kwargs):
+    """Run func in the wx main thread, wait for it and return its result.
+
+    Buffer data and their list controls must change together, so only one thread may modify them."""
+    if wx.GetApp() is None or wx.IsMainThread():
+        return func(*args, **kwargs)
+    finished = threading.Event()
+    outcome = {}
+    def run():
+        try:
+            outcome["result"] = func(*args, **kwargs)
+        except Exception as e:
+            outcome["error"] = e
+        finally:
+            finished.set()
+    wx.CallAfter(run)
+    finished.wait()
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome.get("result")
+
 def call_threaded(func, *args, **kwargs):
     #Call the given function in a daemonized thread and return the thread.
     def new_func(*a, **k):

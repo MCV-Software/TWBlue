@@ -8,9 +8,10 @@ import config
 from mastodon import MastodonNotFoundError
 from controller.mastodon import messages
 from controller.buffers.mastodon.base import BaseBuffer
-from mysc.thread_utils import call_threaded
+from mysc.thread_utils import call_threaded, call_in_main_thread
 from sessions.mastodon import utils, templates
 from wxUI import buffers, commonMessageDialogs
+from controller.buffers.mastodon.base import requires_item
 log = logging.getLogger("controller.buffers.mastodon.conversations")
 
 class ConversationListBuffer(BaseBuffer):
@@ -25,10 +26,12 @@ class ConversationListBuffer(BaseBuffer):
 
     def get_conversation(self):
         index = self.buffer.list.get_selected()
-        if index > -1 and self.session.db.get(self.name) != None:
+        if index > -1 and self.session.db.get(self.name) != None and len(self.session.db[self.name]) > index:
             return self.session.db[self.name][index]
 
     def get_formatted_message(self):
+        if self.get_conversation() is None:
+            return
         return self.compose_function(self.get_conversation(), self.session.db, self.session.settings, self.session.settings["general"]["relative_times"], self.session.settings["general"]["show_screen_names"])[1]
 
     def get_message(self):
@@ -54,11 +57,16 @@ class ConversationListBuffer(BaseBuffer):
             except Exception as e:
                 log.exception("Error %s loading %s with args of %r and kwargs of %r" % (str(e), self.function, self.args, self.kwargs))
                 return
-            new_position, number_of_items = self.order_buffer(results)
-            log.debug("Number of items retrieved: %d" % (number_of_items,))
-            self.put_items_on_list(number_of_items)
-            if new_position > -1:
-                self.buffer.list.select_item(new_position)
+            def add_received_items():
+                if self.is_destroyed():
+                    return 0
+                new_position, number_of_items = self.order_buffer(results)
+                log.debug("Number of items retrieved: %d" % (number_of_items,))
+                self.put_items_on_list(number_of_items)
+                if new_position > -1:
+                    self.buffer.list.select_item(new_position)
+                return number_of_items
+            number_of_items = call_in_main_thread(add_received_items)
             if number_of_items > 0 and  self.name != "sent_posts" and self.name != "sent_direct_messages" and self.sound != None and self.session.settings["sound"]["session_mute"] == False and self.name not in self.session.settings["other_buffers"]["muted_buffers"] and play_sound == True:
                 self.session.sound.play(self.sound)
             # Autoread settings
@@ -68,6 +76,8 @@ class ConversationListBuffer(BaseBuffer):
 
     def get_more_items(self):
         elements = []
+        if len(self.session.db.get(self.name, [])) == 0:
+            return
         if self.session.settings["general"]["reverse_timelines"] == False:
             max_id = self.session.db[self.name][0].last_status.id
         else:
@@ -163,6 +173,8 @@ class ConversationListBuffer(BaseBuffer):
 
     def onFocus(self, *args, **kwargs):
         post = self.get_item()
+        if post is None:
+            return
         if config.app["app-settings"]["read_long_posts_in_gui"] == True and self.buffer.list.list.HasFocus():
             wx.CallLater(40, output.speak, self.get_message(), interrupt=True)
         if self.session.settings['sound']['indicate_audio'] and utils.is_audio_or_video(post):
@@ -173,7 +185,8 @@ class ConversationListBuffer(BaseBuffer):
     def destroy_status(self):
         pass
 
-    def reply(self, *args):
+    @requires_item
+    def reply(self, *args, **kwargs):
         item = self.get_item()
         conversation = self.get_conversation()
         visibility = item.visibility
@@ -222,9 +235,7 @@ class ConversationBuffer(BaseBuffer):
             except Exception as e:
                 log.exception("Error %s" % (str(e)))
                 return
-            number_of_items = self.session.order_buffer(self.name, results)
-            log.debug("Number of items retrieved: %d" % (number_of_items,))
-            self.put_items_on_list(number_of_items)
+            number_of_items = call_in_main_thread(self.add_items, results)
             if number_of_items > 0 and  self.name != "sent_posts" and self.name != "sent_direct_messages" and self.sound != None and self.session.settings["sound"]["session_mute"] == False and self.name not in self.session.settings["other_buffers"]["muted_buffers"] and play_sound == True:
                 self.session.sound.play(self.sound)
             # Autoread settings

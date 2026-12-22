@@ -11,6 +11,7 @@ import output
 import widgetUtils
 from wxUI import commonMessageDialogs
 
+from mysc.thread_utils import call_in_main_thread
 log = logging.getLogger("controller.buffers.mastodon.search")
 
 class SearchBuffer(BaseBuffer):
@@ -41,9 +42,7 @@ class SearchBuffer(BaseBuffer):
                 return
             results = results.statuses
             results.reverse()
-            num_of_items = self.session.order_buffer(self.name, results)
-            log.debug(f"Number of items retrieved: {num_of_items}")
-            self.put_items_on_list(num_of_items)
+            num_of_items = call_in_main_thread(self.add_items, results)
             # playsound and autoread
             if num_of_items > 0:
                 if self.sound != None and self.session.settings["sound"]["session_mute"] == False and self.name not in self.session.settings["other_buffers"]["muted_buffers"] and play_sound == True:

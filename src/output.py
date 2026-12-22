@@ -9,6 +9,9 @@ speaker = None
 
 def speak(text, interrupt=0, speech=True, braille=True):
     global speaker
+    # Buffers return no message when there is no item to read.
+    if text == None:
+        return
     if not speaker:
         setup()
     if speech:
